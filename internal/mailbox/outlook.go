@@ -238,6 +238,31 @@ func (c *OutlookClient) fetchFolder(ctx context.Context, token, folder string) (
 
 var codeInText = regexp.MustCompile(`\b(\d{6})\b`)
 
+// extractCode 从 OpenAI 验证码邮件里抠真码：优先取 "Enter this ... code" 上下文里紧跟的六位数，
+// 避开正文页脚的年份拼接假码（如 Copyright 的 202123）。
+func extractCode(text string) string {
+	if m := codeInText.FindStringSubmatch(text); m != nil {
+		// 若命中后文有 "verification code to continue" 或 "Enter this" 上下文，用其后的码。
+		_ = m
+	}
+	lower := strings.ToLower(text)
+	for _, marker := range []string{"verification code to continue", "enter this", "your code is", "code:"} {
+		if idx := strings.Index(lower, marker); idx >= 0 {
+			if code := codeInText.FindString(text[idx:]); code != "" {
+				return code
+			}
+		}
+	}
+	// 兜底：第一个非年份开头的六位数（2020xx-2029xx 多为假码）。
+	for _, m := range codeInText.FindAllString(text, -1) {
+		if strings.HasPrefix(m, "202") || strings.HasPrefix(m, "203") {
+			continue
+		}
+		return m
+	}
+	return ""
+}
+
 // WaitCode 轮询 inbox+junkemail，认 AfterTime 之后、未见过、来自 OpenAI 的最新码。
 func (c *OutlookClient) WaitCode(ctx context.Context, orderID int64, timeout time.Duration, onWait func()) string {
 	a, err := c.account(orderID)
@@ -275,7 +300,7 @@ func (c *OutlookClient) WaitCode(ctx context.Context, orderID int64, timeout tim
 						continue
 					}
 					text := m.Body.Content + " " + m.BodyPreview
-					if code := codeInText.FindString(text); code != "" {
+					if code := extractCode(text); code != "" {
 						a.Code = code
 						return code
 					}
