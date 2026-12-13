@@ -6,6 +6,12 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "构建哪个 ref/tag（留空=触发 ref）"
+        required: false
+        type: string
 
 jobs:
   check:
