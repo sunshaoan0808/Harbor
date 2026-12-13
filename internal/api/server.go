@@ -266,7 +266,13 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if st.APIKey == "" || st.Proxy == "" {
+	if st.Proxy == "" {
+		writeErr(w, http.StatusBadRequest, "还没填代理，先去设置页")
+		return
+	}
+	// Outlook 池模式（HARBOR_OUTLOOK_DB 非空）无需接码 key；否则仍要求 api_key。
+	outlookMode := os.Getenv("HARBOR_OUTLOOK_DB") != ""
+	if st.APIKey == "" && !outlookMode {
 		writeErr(w, http.StatusBadRequest, "还没填 API Key 或代理，先去设置页")
 		return
 	}
@@ -281,6 +287,7 @@ func (s *Server) handleRunStart(w http.ResponseWriter, r *http.Request) {
 		APIKey:      st.APIKey,
 		Proxy:       st.Proxy,
 		Region:      st.Region,
+		UA:          "",
 	}
 	if cfg.Count < 1 {
 		cfg.Count = 1

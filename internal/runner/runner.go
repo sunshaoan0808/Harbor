@@ -4,6 +4,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -26,6 +27,7 @@ type Config struct {
 	APIKey      string
 	Proxy       string
 	Region      string
+	UA          string
 }
 
 // Stats 是实时统计快照。
@@ -91,6 +93,29 @@ func (m *MailboxSource) Cancel(ctx context.Context, order int64) { m.C.Status(ct
 
 // MarkNext 等下一条验证码。
 func (m *MailboxSource) MarkNext(ctx context.Context, order int64) { m.C.Status(ctx, order, 5) }
+
+// OutlookSource 用自有 Outlook 池（Graph 收码），无需接码平台 key。
+type OutlookSource struct{ C *mailbox.OutlookClient }
+
+// Acquire 取一个 Outlook 号。
+func (m *OutlookSource) Acquire(ctx context.Context) (Credit, error) {
+	email, order, err := m.C.Acquire(ctx)
+	return Credit{Email: email, Order: order}, err
+}
+
+// WaitCode 等 Outlook 验证码。
+func (m *OutlookSource) WaitCode(ctx context.Context, order int64, timeout time.Duration) string {
+	return m.C.WaitCode(ctx, order, timeout, nil)
+}
+
+// Done 标记完成。
+func (m *OutlookSource) Done(ctx context.Context, order int64) { m.C.Status(ctx, order, 3) }
+
+// Cancel 释放号码（Outlook 池不回滚取号标签，仅追加失败标记）。
+func (m *OutlookSource) Cancel(ctx context.Context, order int64) { m.C.Status(ctx, order, 2) }
+
+// MarkNext 等下一条验证码（写密码二次码）。
+func (m *OutlookSource) MarkNext(ctx context.Context, order int64) { m.C.Status(ctx, order, 5) }
 
 // Runner 跑一批任务。
 type Runner struct {
@@ -328,7 +353,11 @@ func (r *Runner) runOne(cfg Config, idx int) bool {
 	// 2. 用这个出口取号
 	src := r.Source
 	if src == nil {
-		src = &MailboxSource{C: mailbox.New(cfg.APIKey, cfg.Domain, "")}
+		if os.Getenv("HARBOR_OUTLOOK_DB") != "" || cfg.Domain == "outlook.com" {
+			src = &OutlookSource{C: mailbox.NewOutlook("", cfg.UA)}
+		} else {
+			src = &MailboxSource{C: mailbox.New(cfg.APIKey, cfg.Domain, "")}
+		}
 	}
 	credit, err := src.Acquire(ctx)
 	if err != nil {
