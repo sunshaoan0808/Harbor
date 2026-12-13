@@ -81,22 +81,58 @@ func (s *Session) hdr(extra map[string]string) http.Header {
 	return h
 }
 
+// do 发一次请求；传输层失败（代理 CONNECT 502/503、连接重置）重试至多 4 次（退避 1/2/4s）。
+// Resin 这类每连接换 IP 的出口偶发 5xx 是常态，整单不重试会把号白烧在打不开验证页。
+// 注意：body 需可重读——本包调用方都传 strings.Reader，GetBody 非 nil 时可重置。
 func (s *Session) do(ctx context.Context, method, url string, body io.Reader, extra map[string]string) (*http.Response, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return nil, nil, err
+	var bodyBytes []byte
+	if body != nil {
+		bodyBytes, _ = io.ReadAll(body)
 	}
-	req.Header = s.hdr(extra)
-	resp, err := s.Client.Do(req)
-	if err != nil {
-		return nil, nil, err
+	var lastErr error
+	var lastResp *http.Response
+	var lastRaw []byte
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			case <-time.After(time.Duration(1<<attempt) * time.Second):
+			}
+		}
+		var rdr io.Reader
+		if bodyBytes != nil {
+			rdr = strings.NewReader(string(bodyBytes))
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+		if err != nil {
+			return nil, nil, err
+		}
+		req.Header = s.hdr(extra)
+		resp, err := s.Client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			lastResp, lastRaw = resp, nil
+			continue
+		}
+		lastResp, lastRaw, lastErr = resp, raw, nil
+		if resp.StatusCode < 500 {
+			return resp, raw, nil
+		}
+		// 5xx 也可能是上游真错（非代理层）：仍保存最后一次结果，重试耗尽后原样返回，
+		// 让上层按 HTTP 码处理，不吞业务错误。
+		lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return resp, nil, err
+	if lastErr != nil && lastResp == nil {
+		return nil, nil, lastErr
 	}
-	return resp, raw, nil
+	return lastResp, lastRaw, nil
 }
 
 // guard 领一次放行凭据。
