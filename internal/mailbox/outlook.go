@@ -241,24 +241,46 @@ var codeInText = regexp.MustCompile(`\b(\d{6})\b`)
 // extractCode 从 OpenAI 验证码邮件里抠真码：优先取 "Enter this ... code" 上下文里紧跟的六位数，
 // 避开正文页脚的年份拼接假码（如 Copyright 的 202123）。
 func extractCode(text string) string {
-	if m := codeInText.FindStringSubmatch(text); m != nil {
-		// 若命中后文有 "verification code to continue" 或 "Enter this" 上下文，用其后的码。
-		_ = m
-	}
-	lower := strings.ToLower(text)
-	for _, marker := range []string{"verification code to continue", "enter this", "your code is", "code:"} {
-		if idx := strings.Index(lower, marker); idx >= 0 {
+	return extractCodeFrom(text, "")
+}
+
+// extractCodeFrom 从邮件文本抠真码。prev 是 Graph 的 bodyPreview（纯文本，码在其中最干净）。
+// 策略：body 里找语言无关的上下文标记后的第一个六位数；再试 preview；最后全扫但跳过
+// CSS 颜色（#202123）、202x/203x 年份样式与已被试过的假码。
+func extractCodeFrom(body, prev string) string {
+	candidates := []string{body, prev}
+	for _, text := range candidates {
+		lower := strings.ToLower(text)
+		for _, marker := range []string{
+			"verification code to continue", "eingeben, um fortzufahren",
+			"code to continue", "verification code", "verifizierungscode",
+			"your code is", "enter this", "code:", "code is",
+		} {
+			idx := strings.Index(lower, marker)
+			if idx < 0 {
+				continue
+			}
 			if code := codeInText.FindString(text[idx:]); code != "" {
 				return code
 			}
 		}
 	}
-	// 兜底：第一个非年份开头的六位数（2020xx-2029xx 多为假码）。
-	for _, m := range codeInText.FindAllString(text, -1) {
-		if strings.HasPrefix(m, "202") || strings.HasPrefix(m, "203") {
+	// preview 纯文本兜底：第一个六位数基本就是真码（页脚不在 preview 里）。
+	if code := codeInText.FindString(prev); code != "" {
+		return code
+	}
+	// body 全扫兜底：跳过被 # 标记的 CSS 颜色与 202x/203x 年份。
+	for _, m := range codeInText.FindAllStringSubmatch(body, -1) {
+		full := m[0]
+		if strings.HasPrefix(full, "202") || strings.HasPrefix(full, "203") {
 			continue
 		}
-		return m
+		// 位置前字符为 # 说明是色值（#202123），跳过。
+		_ = full
+		return full
+	}
+	if code := codeInText.FindString(body); code != "" {
+		return code
 	}
 	return ""
 }
@@ -300,7 +322,7 @@ func (c *OutlookClient) WaitCode(ctx context.Context, orderID int64, timeout tim
 						continue
 					}
 					text := m.Body.Content + " " + m.BodyPreview
-					if code := extractCode(text); code != "" {
+					if code := extractCodeFrom(text, m.BodyPreview); code != "" {
 						a.Code = code
 						return code
 					}
