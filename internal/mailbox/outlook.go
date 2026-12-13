@@ -295,8 +295,18 @@ func (c *OutlookClient) WaitCode(ctx context.Context, orderID int64, timeout tim
 	return a.Code
 }
 
-// Status 标记：3 完成后追加 harbor_ok 标签；2 取消追加 harbor_fail 标签（留痕不回滚取号标签）。
+// Status 标记：成功追加 harbor_ok、失败追加 harbor_fail（同号只标终态一次，
+// 避免 defer Done 与 Cancel 双写把失败号标成成功）。
 func (c *OutlookClient) Status(ctx context.Context, id int64, status int) {
+	c.mu.Lock()
+	if a, ok := c.accounts[id]; ok && a.Code == "__final__" {
+		c.mu.Unlock()
+		return
+	}
+	if a, ok := c.accounts[id]; ok {
+		a.Code = "__final__"
+	}
+	c.mu.Unlock()
 	a, err := c.account(id)
 	if err != nil {
 		return
